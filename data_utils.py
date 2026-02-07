@@ -13,7 +13,7 @@ FACTORS = {
     'Inflation_Proxy': 'TIP',
     'SP500': '^GSPC',
     'VIX': '^VIX',
-    'USD_Index': 'DX=F',           # more reliable than DX-Y.NYB in many periods
+    'USD_Index': 'DX=F',
     'Commodities': 'DBC',
     'Short_Rate': '^IRX',
 }
@@ -41,7 +41,7 @@ def fetch_data(start='2014-01-01', end=None):
 
     print(f"Fetching data from {start} to {end} for {len(ALL_TICKERS)} tickers...")
 
-    for attempt in range(4):  # 4 attempts total
+    for attempt in range(5):
         try:
             df = yf.download(
                 ALL_TICKERS,
@@ -49,48 +49,48 @@ def fetch_data(start='2014-01-01', end=None):
                 end=end,
                 progress=False,
                 auto_adjust=True,
-                threads=True,
-                timeout=30
+                threads=False,           # threads=False often more stable on cloud
+                timeout=45,
+                group_by='ticker'
             )
 
-            # Handle multi-index columns
+            # Handle column structure
             if isinstance(df.columns, pd.MultiIndex):
                 if 'Adj Close' in df.columns.levels[0]:
                     df = df['Adj Close']
                 elif 'Close' in df.columns.levels[0]:
                     df = df['Close']
                 else:
-                    print("No Adj Close or Close level found → retrying")
-                    time.sleep(4)
+                    print("No Adj/Close level found → retrying")
+                    time.sleep(5)
                     continue
-            # else: already flat
+            # else already flat
 
             df = df.ffill().bfill().dropna(axis=1, how='all')
 
             available = df.columns.tolist()
             print(f"Attempt {attempt+1}: Downloaded {len(available)} columns: {available}")
-            print(f"Shape: {df.shape}")
+            print(f"DataFrame shape: {df.shape}")
 
             etf_found = any(e in available for e in ETFS)
             if etf_found:
                 missing = [t for t in ALL_TICKERS if t not in available]
                 if missing:
-                    print(f"Partial success. Missing tickers: {missing}")
+                    print(f"Partial success - missing: {missing}")
                 return df
             else:
-                print("No ETF tickers found in this attempt.")
+                print("No ETF tickers received in this attempt.")
 
         except Exception as e:
             print(f"Download attempt {attempt+1} failed: {str(e)}")
 
-        time.sleep(5 + attempt * 2)  # increasing backoff
+        time.sleep(6 + attempt * 3)  # increasing delay
 
-    print("All download attempts failed. Returning empty DataFrame.")
-    return pd.DataFrame(index=pd.date_range(start, end, freq='D'))
+    print("All download attempts failed.")
+    return pd.DataFrame()
 
 
 def prepare_features(df: pd.DataFrame, lookback=30):
-    # Filter to only existing columns
     available_etfs = [e for e in ETFS if e in df.columns]
     if len(available_etfs) == 0:
         raise ValueError("No ETF data available after download. Cannot continue.")
@@ -102,7 +102,7 @@ def prepare_features(df: pd.DataFrame, lookback=30):
 
     returns = df.pct_change().fillna(0)
 
-    # Rolling vols — default to zero series if ticker missing
+    # Rolling vols – default to zero if ticker missing
     vol_slv = pd.Series(0.0, index=returns.index, name='SLV_Vol')
     vol_vnq = pd.Series(0.0, index=returns.index, name='VNQ_Vol')
 
@@ -111,7 +111,6 @@ def prepare_features(df: pd.DataFrame, lookback=30):
     if 'VNQ' in returns.columns:
         vol_vnq = returns['VNQ'].rolling(30, min_periods=10).std().shift(1).fillna(0)
 
-    # Build feature set
     feature_parts = []
     if available_factors:
         feature_parts.append(df[available_factors])
@@ -122,7 +121,6 @@ def prepare_features(df: pd.DataFrame, lookback=30):
 
     features = pd.concat(feature_parts, axis=1).fillna(0)
 
-    # Targets (only available ETFs)
     targets = returns[available_etfs].reindex(features.index).fillna(0)
 
     valid_mask = targets.notna().all(axis=1)
