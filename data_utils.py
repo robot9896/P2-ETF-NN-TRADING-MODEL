@@ -5,7 +5,6 @@ import json
 import os
 import time
 from alpha_vantage.timeseries import TimeSeries
-import os
 
 ETFS = ['TLT', 'GLD', 'SLV', 'TBT', 'VNQ']
 
@@ -14,12 +13,13 @@ FACTORS = {
     'Inflation_Proxy': 'TIP',
     'SP500': '^GSPC',
     'VIX': '^VIX',
-    'USD_Index': 'DX=F',
+    'USD_Index': 'DX=F',          # may fail — Alpha Vantage has spotty futures support
     'Commodities': 'DBC',
     'Short_Rate': '^IRX',
 }
 
 ALL_TICKERS = ETFS + list(FACTORS.values())
+
 
 def is_trading_day(date: datetime.date) -> bool:
     if date.weekday() >= 5:
@@ -27,11 +27,13 @@ def is_trading_day(date: datetime.date) -> bool:
     holidays = [(1,1), (1,20), (2,17), (5,26), (7,4), (11,28), (12,25)]
     return (date.month, date.day) not in holidays
 
+
 def get_next_trading_day(from_date: datetime.date) -> datetime.date:
     next_day = from_date + timedelta(days=1)
     while not is_trading_day(next_day):
         next_day += timedelta(days=1)
     return next_day
+
 
 def fetch_data(start='2014-01-01', end=None):
     if end is None:
@@ -47,34 +49,40 @@ def fetch_data(start='2014-01-01', end=None):
     all_data = {}
     for ticker in ALL_TICKERS:
         try:
-            # get_daily_adjusted returns adjusted close as '5. adjusted close'
             data, meta = ts.get_daily_adjusted(symbol=ticker, outputsize='full')
             if data.empty:
-                print(f"No data for {ticker}")
+                print(f"No data returned for {ticker} (empty response)")
                 continue
-            # Rename to ticker, use adjusted close
+            if '5. adjusted close' not in data.columns:
+                print(f"Adjusted close column missing for {ticker}. Columns: {data.columns.tolist()}")
+                continue
             adj_close = data['5. adjusted close'].rename(ticker)
             adj_close.index = pd.to_datetime(adj_close.index)
             all_data[ticker] = adj_close
-            print(f"Downloaded {ticker}: {len(adj_close)} rows")
-            time.sleep(12)  # Free tier: ~5 calls/min → ~12 sec delay per call
+            print(f"Success: {ticker} - {len(adj_close)} rows")
         except Exception as e:
-            print(f"Failed to download {ticker}: {str(e)}")
+            print(f"Error downloading {ticker}: {str(e)}")
+        time.sleep(12.5)  # Free tier: ~5 calls/min → 12 sec delay
 
     if not all_data:
-        raise ValueError("No data downloaded from Alpha Vantage at all.")
+        raise ValueError(
+            "No valid data downloaded from Alpha Vantage. "
+            "Check logs for per-ticker errors, API key/quota, "
+            "or if symbols are supported (e.g. DX=F may not work)."
+        )
 
     df = pd.DataFrame(all_data).sort_index()
-    df = df.loc[start:end] if start in df.index else df
+    df = df.loc[start:end] if start <= df.index.max() else df
     df = df.ffill().bfill().dropna(axis=1, how='all')
 
     available = df.columns.tolist()
     print(f"Final df shape: {df.shape}, columns: {available}")
     missing = [t for t in ALL_TICKERS if t not in available]
     if missing:
-        print(f"Missing tickers: {missing}")
+        print(f"Missing tickers: {missing} - these will be skipped in features")
 
     return df
+
 
 def prepare_features(df: pd.DataFrame, lookback=30):
     available_etfs = [e for e in ETFS if e in df.columns]
@@ -116,7 +124,9 @@ def prepare_features(df: pd.DataFrame, lookback=30):
         raise ValueError(f"Too few valid rows after cleaning: {len(features)} rows")
 
     print(f"Features shape: {features.shape} | Targets shape: {targets.shape}")
+    print(f"Features columns: {features.columns.tolist()}")
     return features, targets
+
 
 def get_last_train_date():
     if os.path.exists('last_train.json'):
@@ -124,6 +134,7 @@ def get_last_train_date():
             data = json.load(f)
             return datetime.strptime(data['date'], '%Y-%m-%d').date()
     return None
+
 
 def update_last_train_date(date: datetime.date):
     with open('last_train.json', 'w') as f:
