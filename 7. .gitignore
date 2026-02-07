@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+*.pth
+scalers.pth
+last_train.json
