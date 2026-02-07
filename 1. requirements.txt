@@ -1,0 +1,9 @@
+streamlit==1.42.0
+yfinance==0.2.52          # latest stable as of early 2026
+pandas==2.2.3
+numpy==2.2.2
+torch==2.5.1              # or torch==2.4.1 if compatibility issues
+scipy==1.15.0
+matplotlib==3.10.0
+pulp==2.9.0
+python-dateutil
