@@ -1,10 +1,11 @@
-import yfinance as yf
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
 import json
 import os
 import time
+from alpha_vantage.timeseries import TimeSeries
+import os
 
 ETFS = ['TLT', 'GLD', 'SLV', 'TBT', 'VNQ']
 
@@ -20,13 +21,11 @@ FACTORS = {
 
 ALL_TICKERS = ETFS + list(FACTORS.values())
 
-
 def is_trading_day(date: datetime.date) -> bool:
     if date.weekday() >= 5:
         return False
     holidays = [(1,1), (1,20), (2,17), (5,26), (7,4), (11,28), (12,25)]
     return (date.month, date.day) not in holidays
-
 
 def get_next_trading_day(from_date: datetime.date) -> datetime.date:
     next_day = from_date + timedelta(days=1)
@@ -34,66 +33,53 @@ def get_next_trading_day(from_date: datetime.date) -> datetime.date:
         next_day += timedelta(days=1)
     return next_day
 
-
 def fetch_data(start='2014-01-01', end=None):
     if end is None:
         end = datetime.now().strftime('%Y-%m-%d')
 
-    print(f"Fetching data from {start} to {end} for {len(ALL_TICKERS)} tickers...")
+    api_key = os.environ.get('ALPHA_VANTAGE_KEY')
+    if not api_key:
+        raise ValueError("ALPHA_VANTAGE_KEY not found in Streamlit secrets. Add it in app settings.")
 
-    for attempt in range(5):
+    print(f"Fetching data from {start} to {end} using Alpha Vantage...")
+    ts = TimeSeries(key=api_key, output_format='pandas')
+
+    all_data = {}
+    for ticker in ALL_TICKERS:
         try:
-            df = yf.download(
-                ALL_TICKERS,
-                start=start,
-                end=end,
-                progress=False,
-                auto_adjust=True,
-                threads=False,           # threads=False often more stable on cloud
-                timeout=45,
-                group_by='ticker'
-            )
-
-            # Handle column structure
-            if isinstance(df.columns, pd.MultiIndex):
-                if 'Adj Close' in df.columns.levels[0]:
-                    df = df['Adj Close']
-                elif 'Close' in df.columns.levels[0]:
-                    df = df['Close']
-                else:
-                    print("No Adj/Close level found → retrying")
-                    time.sleep(5)
-                    continue
-            # else already flat
-
-            df = df.ffill().bfill().dropna(axis=1, how='all')
-
-            available = df.columns.tolist()
-            print(f"Attempt {attempt+1}: Downloaded {len(available)} columns: {available}")
-            print(f"DataFrame shape: {df.shape}")
-
-            etf_found = any(e in available for e in ETFS)
-            if etf_found:
-                missing = [t for t in ALL_TICKERS if t not in available]
-                if missing:
-                    print(f"Partial success - missing: {missing}")
-                return df
-            else:
-                print("No ETF tickers received in this attempt.")
-
+            # get_daily_adjusted returns adjusted close as '5. adjusted close'
+            data, meta = ts.get_daily_adjusted(symbol=ticker, outputsize='full')
+            if data.empty:
+                print(f"No data for {ticker}")
+                continue
+            # Rename to ticker, use adjusted close
+            adj_close = data['5. adjusted close'].rename(ticker)
+            adj_close.index = pd.to_datetime(adj_close.index)
+            all_data[ticker] = adj_close
+            print(f"Downloaded {ticker}: {len(adj_close)} rows")
+            time.sleep(12)  # Free tier: ~5 calls/min → ~12 sec delay per call
         except Exception as e:
-            print(f"Download attempt {attempt+1} failed: {str(e)}")
+            print(f"Failed to download {ticker}: {str(e)}")
 
-        time.sleep(6 + attempt * 3)  # increasing delay
+    if not all_data:
+        raise ValueError("No data downloaded from Alpha Vantage at all.")
 
-    print("All download attempts failed.")
-    return pd.DataFrame()
+    df = pd.DataFrame(all_data).sort_index()
+    df = df.loc[start:end] if start in df.index else df
+    df = df.ffill().bfill().dropna(axis=1, how='all')
 
+    available = df.columns.tolist()
+    print(f"Final df shape: {df.shape}, columns: {available}")
+    missing = [t for t in ALL_TICKERS if t not in available]
+    if missing:
+        print(f"Missing tickers: {missing}")
+
+    return df
 
 def prepare_features(df: pd.DataFrame, lookback=30):
     available_etfs = [e for e in ETFS if e in df.columns]
     if len(available_etfs) == 0:
-        raise ValueError("No ETF data available after download. Cannot continue.")
+        raise ValueError("No ETF data available after download. Check API key / limits / ticker support.")
 
     available_factors = [col for col in FACTORS.values() if col in df.columns]
 
@@ -102,7 +88,6 @@ def prepare_features(df: pd.DataFrame, lookback=30):
 
     returns = df.pct_change().fillna(0)
 
-    # Rolling vols – default to zero if ticker missing
     vol_slv = pd.Series(0.0, index=returns.index, name='SLV_Vol')
     vol_vnq = pd.Series(0.0, index=returns.index, name='VNQ_Vol')
 
@@ -131,9 +116,7 @@ def prepare_features(df: pd.DataFrame, lookback=30):
         raise ValueError(f"Too few valid rows after cleaning: {len(features)} rows")
 
     print(f"Features shape: {features.shape} | Targets shape: {targets.shape}")
-    print(f"Features columns: {features.columns.tolist()}")
     return features, targets
-
 
 def get_last_train_date():
     if os.path.exists('last_train.json'):
@@ -141,7 +124,6 @@ def get_last_train_date():
             data = json.load(f)
             return datetime.strptime(data['date'], '%Y-%m-%d').date()
     return None
-
 
 def update_last_train_date(date: datetime.date):
     with open('last_train.json', 'w') as f:
