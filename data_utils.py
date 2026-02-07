@@ -5,6 +5,7 @@ import json
 import os
 import time
 from alpha_vantage.timeseries import TimeSeries
+import yfinance as yf
 
 ETFS = ['TLT', 'GLD', 'SLV', 'TBT', 'VNQ']
 
@@ -13,7 +14,7 @@ FACTORS = {
     'Inflation_Proxy': 'TIP',
     'SP500': '^GSPC',
     'VIX': '^VIX',
-    'USD_Index': 'DX=F',          # may fail — Alpha Vantage has spotty futures support
+    'USD_Index': 'DX=F',
     'Commodities': 'DBC',
     'Short_Rate': '^IRX',
 }
@@ -35,59 +36,95 @@ def get_next_trading_day(from_date: datetime.date) -> datetime.date:
     return next_day
 
 
-def fetch_data(start='2014-01-01', end=None):
-    if end is None:
-        end = datetime.now().strftime('%Y-%m-%d')
-
+def fetch_alpha_vantage(start, end):
     api_key = os.environ.get('ALPHA_VANTAGE_KEY')
     if not api_key:
-        raise ValueError("ALPHA_VANTAGE_KEY not found in Streamlit secrets. Add it in app settings.")
+        print("No ALPHA_VANTAGE_KEY found → skipping Alpha Vantage")
+        return pd.DataFrame()
 
-    print(f"Fetching data from {start} to {end} using Alpha Vantage...")
+    print("Trying Alpha Vantage...")
     ts = TimeSeries(key=api_key, output_format='pandas')
-
     all_data = {}
     for ticker in ALL_TICKERS:
         try:
-            data, meta = ts.get_daily_adjusted(symbol=ticker, outputsize='full')
-            if data.empty:
-                print(f"No data returned for {ticker} (empty response)")
-                continue
-            if '5. adjusted close' not in data.columns:
-                print(f"Adjusted close column missing for {ticker}. Columns: {data.columns.tolist()}")
+            data, _ = ts.get_daily_adjusted(symbol=ticker, outputsize='full')
+            if data.empty or '5. adjusted close' not in data.columns:
+                print(f"Alpha: No valid data for {ticker}")
                 continue
             adj_close = data['5. adjusted close'].rename(ticker)
             adj_close.index = pd.to_datetime(adj_close.index)
             all_data[ticker] = adj_close
-            print(f"Success: {ticker} - {len(adj_close)} rows")
+            print(f"Alpha success: {ticker} ({len(adj_close)} rows)")
+            time.sleep(12.5)
         except Exception as e:
-            print(f"Error downloading {ticker}: {str(e)}")
-        time.sleep(12.5)  # Free tier: ~5 calls/min → 12 sec delay
+            print(f"Alpha error {ticker}: {str(e)}")
 
     if not all_data:
-        raise ValueError(
-            "No valid data downloaded from Alpha Vantage. "
-            "Check logs for per-ticker errors, API key/quota, "
-            "or if symbols are supported (e.g. DX=F may not work)."
-        )
+        print("Alpha Vantage returned no data")
+        return pd.DataFrame()
 
     df = pd.DataFrame(all_data).sort_index()
-    df = df.loc[start:end] if start <= df.index.max() else df
-    df = df.ffill().bfill().dropna(axis=1, how='all')
+    df = df.loc[start:end].ffill().bfill().dropna(axis=1, how='all')
+    return df
+
+
+def fetch_yfinance(start, end):
+    print("Falling back to yfinance...")
+    try:
+        df = yf.download(
+            ALL_TICKERS,
+            start=start,
+            end=end,
+            progress=False,
+            auto_adjust=True,
+            threads=False,
+            timeout=45
+        )
+
+        if isinstance(df.columns, pd.MultiIndex):
+            if 'Adj Close' in df.columns.levels[0]:
+                df = df['Adj Close']
+            elif 'Close' in df.columns.levels[0]:
+                df = df['Close']
+            else:
+                df = pd.DataFrame()
+
+        df = df.ffill().bfill().dropna(axis=1, how='all')
+        print(f"yfinance shape: {df.shape}, columns: {df.columns.tolist()}")
+        return df
+    except Exception as e:
+        print(f"yfinance failed: {str(e)}")
+        return pd.DataFrame()
+
+
+def fetch_data(start='2014-01-01', end=None):
+    if end is None:
+        end = datetime.now().strftime('%Y-%m-%d')
+
+    # Try Alpha Vantage first
+    df = fetch_alpha_vantage(start, end)
+
+    # If no data, fallback to yfinance
+    if df.empty or len([col for col in ETFS if col in df.columns]) == 0:
+        df = fetch_yfinance(start, end)
+
+    if df.empty or len([col for col in ETFS if col in df.columns]) == 0:
+        raise ValueError("Both Alpha Vantage and yfinance failed to download any ETF data.")
 
     available = df.columns.tolist()
-    print(f"Final df shape: {df.shape}, columns: {available}")
+    print(f"Final data source used. Shape: {df.shape}, columns: {available}")
     missing = [t for t in ALL_TICKERS if t not in available]
     if missing:
-        print(f"Missing tickers: {missing} - these will be skipped in features")
+        print(f"Missing: {missing}")
 
     return df
 
 
+# The rest of the file (prepare_features, get_last_train_date, update_last_train_date) stays the same
 def prepare_features(df: pd.DataFrame, lookback=30):
     available_etfs = [e for e in ETFS if e in df.columns]
     if len(available_etfs) == 0:
-        raise ValueError("No ETF data available after download. Check API key / limits / ticker support.")
+        raise ValueError("No ETF data available after download from either source.")
 
     available_factors = [col for col in FACTORS.values() if col in df.columns]
 
