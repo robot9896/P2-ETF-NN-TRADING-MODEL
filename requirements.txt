@@ -1,5 +1,6 @@
 streamlit==1.42.0
 alpha-vantage
+yfinance
 pandas==2.2.3
 numpy==2.2.2
 torch==2.5.1
