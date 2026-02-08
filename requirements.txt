@@ -9,4 +9,4 @@ matplotlib==3.10.0
 pulp==2.9.0
 python-dateutil
 scikit-learn
-xgboost==2.0.3  # pinned stable version
+xgboost==2.0.3
