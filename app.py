@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 import matplotlib.pyplot as plt
 import numpy as np
+import torch
 from datetime import datetime
 from data_utils import fetch_data, prepare_features, get_next_trading_day
 from model import load_or_retrain, predict_ensemble
