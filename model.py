@@ -4,7 +4,7 @@ from torch.utils.data import Dataset, DataLoader
 import numpy as np
 from sklearn.preprocessing import MinMaxScaler
 from data_utils import prepare_features, fetch_data, get_last_train_date, update_last_train_date
-from datetime import datetime, timedelta
+from datetime import timedelta, datetime
 
 class TimeSeriesDataset(Dataset):
     def __init__(self, X, y, seq_len=30):
@@ -65,11 +65,11 @@ def load_or_retrain(force_retrain=False):
     features, targets = prepare_features(df)
 
     if force_retrain or last_train is None or (today - last_train).days >= 7:
-        print("Retraining GRU model...")
+        print("Retraining GRU...")
         model, scaler_X, scaler_y = train_gru(features, targets)
         update_last_train_date(today)
     else:
-        print("Loading GRU model...")
+        print("Loading GRU...")
         input_size = features.shape[1]
         model = ETF_GRU(input_size, output_size=targets.shape[1])
         model.load_state_dict(torch.load('etf_gru.pth'))
